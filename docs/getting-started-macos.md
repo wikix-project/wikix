@@ -52,8 +52,8 @@ sync scans everything X returns, which is about your 800 newest bookmarks. Check
 
 ## 4. Configure OAuth for Wikix
 
-Open your app's user-authentication settings and enable **OAuth 2.0 Authorization Code with PKCE**.
-Configure a public native or desktop client if the Console asks for an app type.
+Open your app's **Keys & Tokens** tab, find **User authentication settings**, and set up **OAuth 2.0 Authorization Code with PKCE**.
+Choose **Native App** as the app type.
 
 Enter this exact callback URL:
 
@@ -61,7 +61,8 @@ Enter this exact callback URL:
 http://127.0.0.1:8765/callback
 ```
 
-Enable these four scopes:
+Set the app permissions to **Read**. The console may not list scopes. Wikix requests these four when
+you log in, and you approve them on X's page:
 
 ```text
 bookmark.read tweet.read users.read offline.access
@@ -132,7 +133,7 @@ wikix --version
 Success is:
 
 ```text
-Wikix 0.2.0
+Wikix 0.3.0
 ```
 
 ## 10. Create your bookmark collection

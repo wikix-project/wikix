@@ -1,0 +1,11 @@
+# Wikix
+
+> Local-first command-line tool that exports one person's X bookmarks to Markdown and JSONL through the official X API. It uses the person's own X developer app and API credits.
+
+Agents setting up Wikix for someone should start with AGENTS.md. Check everything first with `wikix doctor --json`, which is free and offline.
+
+## Docs
+
+- [Agent guide: AGENTS.md](https://github.com/wikix-project/wikix/blob/HEAD/AGENTS.md): checks, questions for the user, setup order, costs, and errors
+- [Getting started](https://github.com/wikix-project/wikix/blob/HEAD/docs/getting-started.md): step-by-step guides for macOS, Windows, and Linux
+- [Schema](https://github.com/wikix-project/wikix/blob/HEAD/docs/schema.md): the bookmarks.jsonl format

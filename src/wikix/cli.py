@@ -1,5 +1,6 @@
 """Wikix command-line interface."""
 
+import sys
 import webbrowser
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -34,6 +35,14 @@ from wikix.config import (
     discover_collection,
     init_collection,
     load_config,
+)
+from wikix.doctor import (
+    AGENT_GUIDE_URL,
+    CONSOLE_URL,
+    DEFAULT_CALLBACK_PORT,
+    client_id_problem,
+    console_confirmations,
+    diagnose,
 )
 from wikix.state import load_state
 from wikix.sync import SyncEngine
@@ -169,6 +178,96 @@ def init_command(
     except Exception as error:
         _fail(str(error))
     typer.echo(f"Initialized Wikix collection at {paths.root}")
+
+
+@app.command()
+def doctor(
+    ctx: typer.Context,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Print a machine-readable report for AI agents.")
+    ] = False,
+) -> None:
+    """Check setup for free, without contacting X. Exits 0 only when ready to sync."""
+    settings = ctx.ensure_object(CliSettings)
+    if settings.collection is not None:
+        paths: CollectionPaths | None = collection_paths(settings.collection)
+    else:
+        try:
+            paths = discover_collection(Path.cwd())
+        except CollectionNotFoundError:
+            paths = None
+    report = diagnose(
+        paths, store=default_credential_store(), browser_available=_browser_available()
+    )
+    if as_json:
+        typer.echo(report.model_dump_json(indent=2))
+    else:
+        for check in report.checks:
+            typer.echo(f"{check.status.upper():<5} {check.message}")
+            if check.fix:
+                typer.echo(f"      {check.fix}")
+        typer.echo("\nOnly you can confirm these:")
+        for item in report.confirm_with_user:
+            typer.echo(f"  - {item.question}")
+            if item.expected:
+                typer.echo(f"    {item.expected}")
+        typer.echo(f"\nNext: {report.next_step}")
+    raise typer.Exit(0 if report.ready_to_sync else 1)
+
+
+@app.command()
+def setup(
+    ctx: typer.Context,
+    path: Annotated[Path, typer.Argument(help="Folder for your bookmarks.")] = Path(
+        "~/Documents/X-Bookmarks"
+    ),
+    callback_port: int = typer.Option(DEFAULT_CALLBACK_PORT, "--callback-port"),
+) -> None:
+    """Walk through X app settings, login, and a small test sync."""
+    if not _is_interactive():
+        _fail(
+            "`wikix setup` asks a person questions. AI agents: run `wikix doctor --json` and "
+            f"follow AGENTS.md at {AGENT_GUIDE_URL}"
+        )
+    paths = collection_paths(path)
+    report = diagnose(
+        paths,
+        store=default_credential_store(),
+        browser_available=_browser_available(),
+        default_port=callback_port,
+    )
+    failures = [check for check in report.checks if check.status == "fail"]
+    if failures:
+        for check in failures:
+            typer.echo(f"FAIL  {check.message}\n      {check.fix}", err=True)
+        _fail("fix the problems above, then run this command again")
+    typer.echo("This computer is ready.")
+
+    if not paths.config.exists():
+        typer.echo("\nIn the X Developer Console, create or open your app and check:")
+        for item in console_confirmations(callback_port):
+            typer.echo(f"  - {item.question}\n    {item.expected}")
+        if typer.confirm("\nOpen the X Developer Console now?", default=True):
+            webbrowser.open(CONSOLE_URL)
+        if not typer.confirm("Is everything on that list done?"):
+            _fail("finish the list, then run this command again")
+        while True:
+            client_id = typer.prompt("OAuth 2.0 Client ID (not the Client Secret)").strip()
+            problem = client_id_problem(client_id)
+            if problem is None:
+                break
+            typer.echo(problem)
+        try:
+            init_collection(paths.root, client_id=client_id, callback_port=callback_port)
+        except OSError as error:
+            _fail(str(error))
+
+    ctx.obj = CliSettings(collection=paths.root)
+    if not report.ready_to_sync:
+        auth_login(ctx)
+    typer.echo("\nLast step: a small test sync of your 20 newest bookmarks.")
+    sync(ctx, rich=False, folders=False, limit=20, prune=False, yes=False)
+    typer.echo(f'\nTo export the rest: wikix --collection "{paths.root}" sync')
 
 
 @app.command()
@@ -365,6 +464,18 @@ def _resolve_paths(ctx: typer.Context) -> CollectionPaths:
         return discover_collection(Path.cwd())
     except CollectionNotFoundError as error:
         _fail(str(error))
+
+
+def _is_interactive() -> bool:
+    return sys.stdin.isatty()
+
+
+def _browser_available() -> bool:
+    try:
+        webbrowser.get()
+    except webbrowser.Error:
+        return False
+    return True
 
 
 def _fail(message: str) -> Never:

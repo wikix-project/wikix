@@ -9,6 +9,7 @@ from wikix.cli import app
 ROOT = Path(__file__).parents[1]
 DOCUMENTS = [
     ROOT / "README.md",
+    ROOT / "AGENTS.md",
     ROOT / "docs" / "getting-started.md",
     ROOT / "docs" / "getting-started-macos.md",
     ROOT / "docs" / "getting-started-windows.md",
@@ -42,7 +43,7 @@ def documented_wikix_commands() -> list[str]:
 
 
 def command_help_probe(command: str) -> list[str]:
-    words = command.split()
+    words = command.replace('--collection "FOLDER" ', "").split()
     if words[1] == "--version":
         return ["--version"]
     if words[1] == "auth":
@@ -70,5 +71,5 @@ def test_documented_wikix_commands_match_real_cli_options() -> None:
             assert result.stdout.startswith("Wikix ")
             continue
         options = command_options(probe)
-        for option in OPTION.findall(command):
+        for option in OPTION.findall(command.replace('--collection "FOLDER"', "")):
             assert option in options, (command, option, options)

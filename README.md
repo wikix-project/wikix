@@ -40,6 +40,12 @@ Follow the [getting started guide](docs/getting-started.md), then choose the com
 for macOS, Windows, or Linux. Each walkthrough covers X developer access, API credits, OAuth
 configuration, Git and Wikix installation, authentication, your first export, and troubleshooting.
 
+After installing, `wikix setup` walks you through the X app settings, login, and a small test sync.
+`wikix doctor` checks your setup for free, without contacting X.
+
+Using an AI agent? Point it at [AGENTS.md](AGENTS.md). It tells the agent what to check first, what
+to ask you, and when it needs your approval to spend credits.
+
 ## Output
 
 ```text
