@@ -158,7 +158,7 @@ wikix --version
 Success is:
 
 ```text
-Wikix 0.3.0
+Wikix 0.3.1
 ```
 
 ## 10. Create your bookmark collection
