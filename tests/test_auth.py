@@ -351,3 +351,28 @@ def test_callback_server_returns_code_and_rejects_wrong_state() -> None:
         pytest.raises(OAuthCallbackError, match="timed out"),
     ):
         server.wait_for_code()
+
+
+@pytest.mark.parametrize("status", [400, 401])
+def test_rejected_refresh_tells_the_user_to_sign_in_again(status: int) -> None:
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(status, json={"error": "invalid_request"})
+    )
+    config = CollectionConfig(collection_id="collection", client_id="client")
+
+    with httpx.Client(transport=transport) as client, pytest.raises(OAuthTokenError) as caught:
+        OAuthClient(client).refresh(config, "secret-refresh")
+
+    assert "wikix auth login" in str(caught.value)
+    assert "secret-refresh" not in str(caught.value)
+
+
+def test_rejected_login_points_to_the_app_settings() -> None:
+    transport = httpx.MockTransport(lambda request: httpx.Response(400, json={}))
+    config = CollectionConfig(collection_id="collection", client_id="client")
+
+    with (
+        httpx.Client(transport=transport) as client,
+        pytest.raises(OAuthTokenError, match="Client ID"),
+    ):
+        OAuthClient(client).exchange_code(config, code="code", code_verifier="verifier")
