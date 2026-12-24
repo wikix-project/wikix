@@ -27,13 +27,18 @@ class SnapshotStager:
     @classmethod
     def purge_incompatible(cls, metadata: Path, fingerprint: str) -> None:
         staging_root = metadata / "staging"
+        _remove_link(staging_root)
         if not staging_root.exists():
             return
         for namespace in staging_root.iterdir():
+            if _remove_link(namespace):
+                continue
             if not namespace.is_dir():
                 namespace.unlink()
                 continue
             for candidate in namespace.iterdir():
+                if _remove_link(candidate):
+                    continue
                 if candidate.name != fingerprint:
                     if candidate.is_dir():
                         shutil.rmtree(candidate)
@@ -192,3 +197,14 @@ class SnapshotStager:
         temporary = path.with_name(f".{path.name}.tmp")
         temporary.write_text(content, encoding="utf-8")
         os.replace(temporary, path)
+
+
+def _remove_link(path: Path) -> bool:
+    """Remove a link without touching what it points to. Wikix never creates links here."""
+    if path.is_symlink():
+        path.unlink()
+        return True
+    if path.is_junction():
+        path.rmdir()
+        return True
+    return False
