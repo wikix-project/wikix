@@ -503,7 +503,7 @@ def _load_state_or_fail(paths: CollectionPaths) -> CollectionState:
         return load_state(paths)
     except OSError as error:
         _fail(f"could not read collection state at {paths.state}: {error}")
-    except (UnicodeDecodeError, ValidationError):
+    except ValueError:
         _fail(f"invalid collection state at {paths.state}")
 
 

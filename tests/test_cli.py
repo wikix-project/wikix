@@ -955,3 +955,15 @@ def test_state_from_older_version_keeps_its_cost_estimate(tmp_path: Path) -> Non
     result = runner.invoke(app, ["--collection", str(paths.root), "sync"], input="n\n")
 
     assert "250 × $0.001 = $0.25" in result.output
+
+
+@pytest.mark.parametrize("content", ["{", "[]", '"text"'])
+def test_status_reports_state_that_is_not_an_object(tmp_path: Path, content: str) -> None:
+    collection = tmp_path / "Wikix"
+    runner.invoke(app, ["init", str(collection), "--client-id", "client-1"])
+    collection_paths(collection).state.write_text(content, encoding="utf-8")
+
+    result = runner.invoke(app, ["--collection", str(collection), "status"])
+
+    assert result.exit_code == 1
+    assert result.output.startswith("Error: invalid collection state")

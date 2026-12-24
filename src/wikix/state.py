@@ -45,7 +45,7 @@ class CollectionState(BaseModel):
 
 def load_state(paths: CollectionPaths) -> CollectionState:
     raw = json.loads(paths.state.read_text(encoding="utf-8"))
-    if "full_scan_count" not in raw and raw.get("last_sync"):
+    if isinstance(raw, dict) and "full_scan_count" not in raw and raw.get("last_sync"):
         # Before this field existed, every sync was a full scan of what it recorded.
         raw["full_scan_count"] = raw.get("record_count", 0)
     return CollectionState.model_validate(raw)
