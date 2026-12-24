@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -95,7 +96,7 @@ def test_removed_annotation_moves_to_review_and_restores_if_rebookmarked(
         encoding="utf-8",
     )
 
-    removed = reconcile_collection(paths, [], synced_at=SYNCED)
+    removed = reconcile_collection(paths, [], synced_at=SYNCED, prune=True)
     review = paths.review / "100.md"
 
     assert removed.removed == 1
@@ -170,7 +171,7 @@ def test_recovery_removes_stale_review_after_rebookmark_note_was_already_written
         add_notes(note.read_text(encoding="utf-8"), "My durable note."),
         encoding="utf-8",
     )
-    reconcile_collection(paths, [], synced_at=SYNCED)
+    reconcile_collection(paths, [], synced_at=SYNCED, prune=True)
     review = paths.review / "100.md"
     restored = record(text="Back before crash")
     note.write_text(
@@ -239,7 +240,7 @@ def test_reconcile_detects_malformed_review_note_on_rebookmark(tmp_path: Path) -
         add_notes(note.read_text(encoding="utf-8"), "Keep this."),
         encoding="utf-8",
     )
-    reconcile_collection(paths, [], synced_at=SYNCED)
+    reconcile_collection(paths, [], synced_at=SYNCED, prune=True)
     review = paths.review / "100.md"
     malformed = review.read_text(encoding="utf-8").replace(NOTES_END, "")
     review.write_text(malformed, encoding="utf-8")
@@ -270,7 +271,7 @@ def test_removed_bookmark_already_missing_from_disk_is_reconciled(tmp_path: Path
     reconcile_collection(paths, [record()], synced_at=SYNCED)
     (paths.bookmarks / "100.md").unlink()
 
-    result = reconcile_collection(paths, [], synced_at=SYNCED)
+    result = reconcile_collection(paths, [], synced_at=SYNCED, prune=True)
 
     assert result.removed == 0
     assert load_state(paths).record_count == 0
@@ -291,7 +292,7 @@ def test_malformed_removed_note_remains_a_conflict(
         state.record_hashes = {}
         save_state(paths, state)
 
-    result = reconcile_collection(paths, [], synced_at=SYNCED)
+    result = reconcile_collection(paths, [], synced_at=SYNCED, prune=True)
 
     assert result.conflicts[0].reason == "personal notes markers are malformed"
     assert note.read_text(encoding="utf-8") == malformed
@@ -312,7 +313,7 @@ def test_managed_edit_on_removed_note_remains_a_conflict(
         state.record_hashes = {}
         save_state(paths, state)
 
-    result = reconcile_collection(paths, [], synced_at=SYNCED)
+    result = reconcile_collection(paths, [], synced_at=SYNCED, prune=True)
 
     assert result.conflicts[0].reason == "Wikix-managed content was edited"
     assert note.read_text(encoding="utf-8") == edited
@@ -324,7 +325,7 @@ def test_removed_unannotated_bookmark_is_deleted_without_review_note(
     paths = init_collection(tmp_path / "collection", client_id="client")
     reconcile_collection(paths, [record()], synced_at=SYNCED)
 
-    result = reconcile_collection(paths, [], synced_at=SYNCED)
+    result = reconcile_collection(paths, [], synced_at=SYNCED, prune=True)
 
     assert result.removed == 1
     assert not (paths.bookmarks / "100.md").exists()
@@ -334,3 +335,38 @@ def test_removed_unannotated_bookmark_is_deleted_without_review_note(
 def test_managed_hash_rejects_non_wikix_markdown() -> None:
     with pytest.raises(ValueError, match="malformed notes markers"):
         _managed_hash("not a Wikix note")
+
+
+def test_bookmark_missing_from_scan_is_kept_by_default(tmp_path: Path) -> None:
+    paths = init_collection(tmp_path / "collection", client_id="client")
+    reconcile_collection(paths, [record("100"), record("200")], synced_at=SYNCED)
+    original = (paths.bookmarks / "100.md").read_text(encoding="utf-8")
+
+    result = reconcile_collection(paths, [record("200")], synced_at=SYNCED)
+
+    assert result.removed == 0
+    assert result.retained == 1
+    assert (paths.bookmarks / "100.md").read_text(encoding="utf-8") == original
+    exported = [json.loads(line)["post_id"] for line in paths.jsonl.read_text().splitlines()]
+    assert sorted(exported) == ["100", "200"]
+    assert load_state(paths).record_count == 2
+
+
+def test_kept_bookmark_is_unchanged_when_x_returns_it_again(tmp_path: Path) -> None:
+    paths = init_collection(tmp_path / "collection", client_id="client")
+    reconcile_collection(paths, [record()], synced_at=SYNCED)
+    reconcile_collection(paths, [], synced_at=SYNCED)
+
+    result = reconcile_collection(paths, [record()], synced_at=SYNCED)
+
+    assert (result.unchanged, result.retained, result.conflicts) == (1, 0, [])
+
+
+def test_prune_removes_missing_bookmark_from_jsonl(tmp_path: Path) -> None:
+    paths = init_collection(tmp_path / "collection", client_id="client")
+    reconcile_collection(paths, [record("100"), record("200")], synced_at=SYNCED)
+
+    reconcile_collection(paths, [record("200")], synced_at=SYNCED, prune=True)
+
+    assert '"post_id":"100"' not in paths.jsonl.read_text(encoding="utf-8")
+    assert load_state(paths).record_count == 1

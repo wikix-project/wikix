@@ -62,7 +62,7 @@ def test_fetch_bookmark_page_uses_lean_fields_and_pagination() -> None:
 
     query = parse_qs(captured[0].url.query.decode())
     assert captured[0].url.path == "/2/users/42/bookmarks"
-    assert query["max_results"] == ["100"]
+    assert query["max_results"] == ["90"]
     assert query["pagination_token"] == ["current"]
     assert "author_id" in query["tweet.fields"][0]
     assert "note_tweet" in query["tweet.fields"][0]
@@ -313,3 +313,106 @@ def test_folder_pagination_token_is_forwarded() -> None:
         api.fetch_folder_page("42", "access", pagination_token="next-folder")
 
     assert parse_qs(captured[0].url.query.decode())["pagination_token"] == ["next-folder"]
+
+
+NOT_FOUND = {
+    "title": "Not Found Error",
+    "resource_type": "tweet",
+    "parameter": "referenced_tweets.id",
+    "value": "9",
+    "type": "https://api.twitter.com/2/problems/resource-not-found",
+}
+FORBIDDEN = {
+    "title": "Authorization Error",
+    "type": "https://api.twitter.com/2/problems/not-authorized-for-resource",
+}
+
+
+def fetch(payload: dict, method: str = "fetch_bookmark_page", *args: str):
+    _, client = client_with(lambda request: httpx.Response(200, json=payload))
+    return getattr(client, method)("42", *args, "access")
+
+
+def test_unavailable_linked_posts_do_not_fail_the_page() -> None:
+    page = fetch(
+        {
+            "data": [{"id": "1", "text": "quotes a deleted post"}],
+            "errors": [NOT_FOUND, FORBIDDEN],
+            "meta": {"result_count": 1},
+        }
+    )
+
+    assert [item["id"] for item in page.data] == ["1"]
+    assert page.unavailable == 2
+
+
+def test_unrecognized_partial_errors_still_fail_the_page() -> None:
+    with pytest.raises(XApiError, match="partial errors"):
+        fetch(
+            {
+                "data": [{"id": "1", "text": "x"}],
+                "errors": [NOT_FOUND, {"title": "Service failure"}],
+                "meta": {"result_count": 1},
+            }
+        )
+
+
+def test_errors_without_data_fail_the_page() -> None:
+    with pytest.raises(XApiError, match="partial errors"):
+        fetch({"errors": [NOT_FOUND], "meta": {"result_count": 0}})
+
+
+def test_folder_responses_match_what_x_really_sends() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        name = {} if request.url.path.endswith("/f1") else {"name": "Research"}
+        return httpx.Response(200, json={"data": [{"id": "1", **name}]})
+
+    _, client = client_with(handler)
+
+    assert client.fetch_folder_page("42", "access").data == [{"id": "1", "name": "Research"}]
+    assert client.fetch_folder_bookmark_page("42", "f1", "access").data == [{"id": "1"}]
+    assert [dict(request.url.params) for request in seen] == [{}, {}]
+
+
+def test_empty_folder_responses_are_empty_pages() -> None:
+    assert fetch({}, "fetch_folder_page").data == []
+    assert fetch({}, "fetch_folder_bookmark_page", "f1").data == []
+
+
+def test_bookmark_page_size_avoids_early_pagination_cutoff() -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.params["max_results"])
+        return httpx.Response(200, json={"data": [], "meta": {"result_count": 0}})
+
+    _, client = client_with(handler)
+    client.fetch_bookmark_page("42", "access")
+    client.fetch_bookmark_page("42", "access", max_results=5)
+
+    assert seen == ["90", "5"]
+
+
+def test_renamed_post_fields_are_read_like_the_original_names() -> None:
+    long = {"text": "long"}
+    page = fetch(
+        {
+            "data": [
+                {
+                    "id": "1",
+                    "text": "short",
+                    "note_post": long,
+                    "referenced_posts": [{"id": "2", "type": "quoted"}],
+                }
+            ],
+            "includes": {"posts": [{"id": "2", "text": "s", "note_post": long}]},
+            "meta": {"result_count": 1},
+        }
+    )
+
+    assert page.data[0]["note_tweet"] == long
+    assert page.data[0]["referenced_tweets"] == [{"id": "2", "type": "quoted"}]
+    assert page.includes["tweets"][0]["note_tweet"] == long

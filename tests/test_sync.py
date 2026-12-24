@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -8,7 +9,9 @@ import yaml
 
 from wikix.api import ApiPage, IncompleteResponseError, XApiClient, XApiError
 from wikix.config import bind_account, init_collection
+from wikix.records import normalize_pages, write_jsonl
 from wikix.staging import SnapshotStager
+from wikix.state import load_state
 from wikix.sync import SyncEngine
 
 NOW = datetime(2026, 7, 28, 12, tzinfo=UTC)
@@ -43,6 +46,7 @@ class FakeApi:
         *,
         pagination_token: str | None = None,
         rich: bool = False,
+        max_results: int = 90,
     ) -> ApiPage:
         self.bookmark_tokens.append(pagination_token)
         result = self.bookmark_pages[pagination_token]
@@ -77,6 +81,21 @@ def prepared_collection(tmp_path: Path):
     return paths
 
 
+def seed_export(paths) -> str:
+    record = next(
+        normalize_pages(
+            [{"data": [post("901", "existing")]}], account_id="42", profile="lean", synced_at=NOW
+        )
+    )
+    write_jsonl(paths.jsonl, [record])
+    return paths.jsonl.read_text(encoding="utf-8")
+
+
+def exported(paths) -> dict[str, dict]:
+    lines = paths.jsonl.read_text(encoding="utf-8").splitlines()
+    return {item["post_id"]: item for item in map(json.loads, lines)}
+
+
 def test_sync_engine_fetches_complete_snapshot_and_clears_staging(tmp_path: Path) -> None:
     paths = prepared_collection(tmp_path)
     api = FakeApi({None: ApiPage(data=[post("101", "one")])})
@@ -93,7 +112,7 @@ def test_sync_engine_resumes_after_interruption_without_touching_existing_output
     tmp_path: Path,
 ) -> None:
     paths = prepared_collection(tmp_path)
-    paths.jsonl.write_text("existing\n", encoding="utf-8")
+    existing = seed_export(paths)
     failing = FakeApi(
         {
             None: ApiPage(data=[post("101", "one")], next_token="next"),
@@ -104,13 +123,14 @@ def test_sync_engine_resumes_after_interruption_without_touching_existing_output
     with pytest.raises(XApiError):
         SyncEngine(failing, now=lambda: NOW).run(paths, access_token="access")
 
-    assert paths.jsonl.read_text(encoding="utf-8") == "existing\n"
+    assert paths.jsonl.read_text(encoding="utf-8") == existing
 
     resumed = FakeApi({"next": ApiPage(data=[post("102", "two")])})
     result = SyncEngine(resumed, now=lambda: NOW).run(paths, access_token="access")
 
     assert resumed.bookmark_tokens == ["next"]
-    assert result.record_count == 2
+    assert result.scanned_count == 2
+    assert set(exported(paths)) == {"101", "102", "901"}
     assert (paths.bookmarks / "101.md").exists()
     assert (paths.bookmarks / "102.md").exists()
 
@@ -196,7 +216,7 @@ def test_sync_engine_requires_collection_account_binding(tmp_path: Path) -> None
 
 def test_sync_engine_rejects_pagination_token_cycles_before_committing(tmp_path: Path) -> None:
     paths = prepared_collection(tmp_path)
-    paths.jsonl.write_text("existing\n", encoding="utf-8")
+    existing = seed_export(paths)
 
     class CyclingApi(FakeApi):
         def fetch_bookmark_page(
@@ -206,6 +226,7 @@ def test_sync_engine_rejects_pagination_token_cycles_before_committing(tmp_path:
             *,
             pagination_token: str | None = None,
             rich: bool = False,
+            max_results: int = 90,
         ) -> ApiPage:
             self.bookmark_tokens.append(pagination_token)
             if len(self.bookmark_tokens) > 3:
@@ -218,7 +239,7 @@ def test_sync_engine_rejects_pagination_token_cycles_before_committing(tmp_path:
         SyncEngine(api, now=lambda: NOW).run(paths, access_token="access")
 
     assert api.bookmark_tokens == [None, "a", "b"]
-    assert paths.jsonl.read_text(encoding="utf-8") == "existing\n"
+    assert paths.jsonl.read_text(encoding="utf-8") == existing
 
 
 def test_malformed_success_response_cannot_erase_populated_collection(tmp_path: Path) -> None:
@@ -580,3 +601,202 @@ def test_folder_fetch_rejects_repeated_metadata_token(tmp_path: Path) -> None:
             account_id="42",
             access_token="access",
         )
+
+
+def ids(count: int, start: int = 1000) -> list[dict[str, str]]:
+    return [{"id": str(start + index)} for index in range(count)]
+
+
+def test_bookmarks_pushed_out_of_x_window_are_kept(tmp_path: Path) -> None:
+    paths = prepared_collection(tmp_path)
+    window = [post(str(1000 + index), "x") for index in range(5)]
+    SyncEngine(FakeApi({None: ApiPage(data=window[:4])}), now=lambda: NOW).run(
+        paths, access_token="access"
+    )
+
+    result = SyncEngine(FakeApi({None: ApiPage(data=window[1:])}), now=lambda: NOW).run(
+        paths, access_token="access"
+    )
+
+    assert (result.scanned_count, result.record_count, result.reconcile.retained) == (4, 5, 1)
+    assert (paths.bookmarks / "1000.md").exists()
+
+
+def test_prune_asks_with_the_number_of_missing_bookmarks(tmp_path: Path) -> None:
+    paths = prepared_collection(tmp_path)
+    both = FakeApi({None: ApiPage(data=[post("101", "one"), post("102", "two")])})
+    SyncEngine(both, now=lambda: NOW).run(paths, access_token="access")
+    asked: list[int] = []
+
+    def answer(value: bool):
+        return lambda count: asked.append(count) or value
+
+    one = FakeApi({None: ApiPage(data=[post("101", "one")])})
+    engine = SyncEngine(one, now=lambda: NOW)
+    declined = engine.run(paths, access_token="access", prune=True, confirm_prune=answer(False))
+    assert (declined.reconcile.removed, declined.reconcile.retained) == (0, 1)
+    accepted = engine.run(paths, access_token="access", prune=True, confirm_prune=answer(True))
+    assert accepted.reconcile.removed == 1
+    engine.run(paths, access_token="access", prune=True, confirm_prune=answer(True))
+    assert asked == [1, 1]
+
+
+def test_prune_refuses_an_empty_scan(tmp_path: Path) -> None:
+    paths = prepared_collection(tmp_path)
+    SyncEngine(FakeApi({None: ApiPage(data=[post("101", "one")])}), now=lambda: NOW).run(
+        paths, access_token="access"
+    )
+
+    with pytest.raises(ValueError, match="returned no bookmarks"):
+        SyncEngine(FakeApi({None: ApiPage()}), now=lambda: NOW).run(
+            paths, access_token="access", prune=True, confirm_prune=lambda count: True
+        )
+
+    assert (paths.bookmarks / "101.md").exists()
+
+
+def test_damaged_export_stops_before_any_paid_request(tmp_path: Path) -> None:
+    paths = prepared_collection(tmp_path)
+    paths.jsonl.write_text("damaged\n", encoding="utf-8")
+    api = FakeApi({None: ApiPage(data=[post("101", "one")])})
+
+    with pytest.raises(ValueError, match="bookmarks.jsonl line 1"):
+        SyncEngine(api, now=lambda: NOW).run(paths, access_token="access")
+
+    assert api.bookmark_tokens == []
+
+
+def test_limit_stops_requesting_pages_and_keeps_everything_else(tmp_path: Path) -> None:
+    paths = prepared_collection(tmp_path)
+    first = [post(str(1000 + index), "x") for index in range(90)]
+    second = [post(str(2000 + index), "x") for index in range(10)]
+
+    class SizedApi(FakeApi):
+        sizes: list[int] = []
+
+        def fetch_bookmark_page(self, *args, max_results: int = 90, **kwargs) -> ApiPage:
+            self.sizes.append(max_results)
+            return super().fetch_bookmark_page(*args, **kwargs)
+
+    api = SizedApi(
+        {None: ApiPage(data=first, next_token="a"), "a": ApiPage(data=second, next_token="b")}
+    )
+    seed_export(paths)
+
+    result = SyncEngine(api, now=lambda: NOW).run(paths, access_token="access", limit=100)
+
+    assert api.sizes == [90, 10]
+    assert api.bookmark_tokens == [None, "a"]
+    assert (result.scanned_count, result.record_count) == (100, 101)
+    assert load_state(paths).full_scan_count is None
+
+
+def test_limited_scan_resumes_after_its_last_page_was_staged(tmp_path: Path) -> None:
+    stager = SnapshotStager(tmp_path, "limited")
+    stager.prepare()
+    stager.append_page({"data": [post("101", "one")], "next_token": "n"}, next_token="n")
+    api = FakeApi({"n": ApiPage(data=[post("102", "two")], next_token="z")})
+
+    SyncEngine(api, now=lambda: NOW)._fetch_bookmarks(
+        stager, account_id="42", access_token="access", rich=False, limit=2
+    )
+
+    resumed = SnapshotStager(tmp_path, "limited")
+    resumed.prepare()
+    assert (resumed.complete, resumed.page_count) == (True, 2)
+
+
+@pytest.mark.parametrize("options", [{"limit": 0}, {"limit": 5, "prune": True}])
+def test_invalid_limit_options_are_rejected(tmp_path: Path, options: dict) -> None:
+    with pytest.raises(ValueError, match="limit"):
+        SyncEngine(FakeApi({}), now=lambda: NOW).run(
+            prepared_collection(tmp_path), access_token="access", **options
+        )
+
+
+def test_post_repeated_across_pages_is_exported_once(tmp_path: Path) -> None:
+    paths = prepared_collection(tmp_path)
+    api = FakeApi(
+        {
+            None: ApiPage(data=[post("101", "one")], next_token="a"),
+            "a": ApiPage(data=[post("101", "one"), post("102", "two")]),
+        }
+    )
+
+    result = SyncEngine(api, now=lambda: NOW).run(paths, access_token="access")
+
+    assert result.record_count == 2
+
+
+def test_folder_posts_with_only_ids_are_supported(tmp_path: Path) -> None:
+    paths = prepared_collection(tmp_path)
+    api = FakeApi(
+        {None: ApiPage(data=[post("101", "one")])},
+        folders=ApiPage(data=[{"id": "1", "name": "Research"}]),
+        folder_posts={"1": ApiPage(data=[{"id": "101"}, {"id": "555"}])},
+    )
+
+    result = SyncEngine(api, now=lambda: NOW).run(paths, access_token="access", folders=True)
+
+    assert exported(paths)["101"]["folders"] == [{"id": "1", "name": "Research"}]
+    assert result.unscanned_folder_posts == 1
+
+
+def test_folder_membership_survives_x_twenty_item_limit(tmp_path: Path) -> None:
+    paths = prepared_collection(tmp_path)
+
+    def sync(name: str, members: list[dict[str, str]], **options) -> dict:
+        api = FakeApi(
+            {None: ApiPage(data=[post("101", "one")])},
+            folders=ApiPage(data=[{"id": "1", "name": name}]),
+            folder_posts={"1": ApiPage(data=members)},
+        )
+        SyncEngine(api, now=lambda: NOW).run(paths, access_token="access", **options)
+        return exported(paths)["101"]["folders"]
+
+    assert sync("Old", [{"id": "101"}], folders=True) == [{"id": "1", "name": "Old"}]
+    # A full page may be hiding older members, so the known membership is kept.
+    assert sync("New", ids(20), folders=True) == [{"id": "1", "name": "New"}]
+    # A sync that never asked about folders cannot know they changed.
+    assert sync("New", [], folders=False) == [{"id": "1", "name": "New"}]
+    # A short page is the whole folder, so the post really left it.
+    assert sync("New", ids(3), folders=True) == []
+
+
+def test_deleted_folder_is_dropped_only_when_folder_list_is_whole(tmp_path: Path) -> None:
+    paths = prepared_collection(tmp_path)
+
+    def sync(folders: list[dict[str, str]]) -> list:
+        api = FakeApi(
+            {None: ApiPage(data=[post("101", "one")])},
+            folders=ApiPage(data=folders),
+            folder_posts={
+                folder["id"]: ApiPage(data=[{"id": "101"}] if folder["id"] == "1" else [])
+                for folder in folders
+            },
+        )
+        SyncEngine(api, now=lambda: NOW).run(paths, access_token="access", folders=True)
+        return exported(paths)["101"]["folders"]
+
+    kept = [{"id": "1", "name": "A"}]
+    assert sync(kept) == kept
+    assert sync([{"id": str(n), "name": "F"} for n in range(2, 22)]) == kept
+    assert sync([{"id": "2", "name": "F"}]) == []
+
+
+def test_folders_label_saved_bookmarks_outside_the_scan(tmp_path: Path) -> None:
+    paths = prepared_collection(tmp_path)
+    both = FakeApi({None: ApiPage(data=[post("101", "one"), post("102", "two")])})
+    SyncEngine(both, now=lambda: NOW).run(paths, access_token="access")
+    api = FakeApi(
+        {None: ApiPage(data=[post("102", "two")])},
+        folders=ApiPage(data=[{"id": "1", "name": "Research"}]),
+        folder_posts={"1": ApiPage(data=[{"id": "101"}])},
+    )
+
+    result = SyncEngine(api, now=lambda: NOW).run(paths, access_token="access", folders=True)
+
+    assert exported(paths)["101"]["folders"] == [{"id": "1", "name": "Research"}]
+    assert "Research" in (paths.bookmarks / "101.md").read_text(encoding="utf-8")
+    assert (result.scanned_count, result.record_count, result.reconcile.retained) == (1, 2, 1)
+    assert load_state(paths).full_scan_count == 1

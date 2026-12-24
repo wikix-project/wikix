@@ -148,7 +148,7 @@ def test_landing_page_explains_workflow_and_material_requirements() -> None:
         "3. Sync",
         "Python 3.12 or newer",
         "approved X developer app and API credits",
-        "Every sync scans the complete current bookmark collection",
+        "X returns only about your 800 newest bookmarks",
         "may incur X API charges",
     ):
         assert expected in content

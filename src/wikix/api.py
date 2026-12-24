@@ -8,6 +8,15 @@ from typing import Any, Literal
 import httpx
 from pydantic import BaseModel, Field
 
+# X has ended pagination early for full pages of 100; pages of 90 do not trigger it.
+BOOKMARK_PAGE_SIZE = 90
+
+# X renamed Tweets to Posts in its published schema. Accept either name in responses.
+POST_FIELD_ALIASES = {"note_post": "note_tweet", "referenced_posts": "referenced_tweets"}
+
+# Per-resource problems, such as a quoted post that was deleted or made private.
+UNAVAILABLE_PROBLEMS = ("/resource-not-found", "/not-authorized-for-resource")
+
 
 class XApiError(RuntimeError):
     """Raised when X rejects a request."""
@@ -25,6 +34,7 @@ class ApiPage(BaseModel):
     data: list[dict[str, Any]] = Field(default_factory=list)
     includes: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
     next_token: str | None = None
+    unavailable: int = 0
 
 
 class XApiClient:
@@ -61,8 +71,11 @@ class XApiClient:
         *,
         pagination_token: str | None = None,
         rich: bool = False,
+        max_results: int = BOOKMARK_PAGE_SIZE,
     ) -> ApiPage:
-        params = self._post_params(pagination_token=pagination_token, rich=rich)
+        params = self._post_params(
+            pagination_token=pagination_token, rich=rich, max_results=max_results
+        )
         payload = self._request_json(
             "GET",
             f"https://api.x.com/2/users/{account_id}/bookmarks",
@@ -78,9 +91,7 @@ class XApiClient:
         *,
         pagination_token: str | None = None,
     ) -> ApiPage:
-        params = {"max_results": "100"}
-        if pagination_token is not None:
-            params["pagination_token"] = pagination_token
+        params = {"pagination_token": pagination_token} if pagination_token is not None else {}
         payload = self._request_json(
             "GET",
             f"https://api.x.com/2/users/{account_id}/bookmarks/folders",
@@ -96,21 +107,26 @@ class XApiClient:
         access_token: str,
         *,
         pagination_token: str | None = None,
-        rich: bool = False,
     ) -> ApiPage:
-        params = self._post_params(pagination_token=pagination_token, rich=rich)
+        """Return the IDs X lists for a folder.
+
+        X sends bare post IDs, at most 20, and no pagination metadata.
+        """
+        params = {"pagination_token": pagination_token} if pagination_token is not None else {}
         payload = self._request_json(
             "GET",
             f"https://api.x.com/2/users/{account_id}/bookmarks/folders/{folder_id}",
             access_token=access_token,
             params=params,
         )
-        return self._page(payload, item_kind="post")
+        return self._page(payload, item_kind="membership")
 
     @staticmethod
-    def _post_params(*, pagination_token: str | None, rich: bool) -> dict[str, str]:
+    def _post_params(
+        *, pagination_token: str | None, rich: bool, max_results: int
+    ) -> dict[str, str]:
         params = {
-            "max_results": "100",
+            "max_results": str(max_results),
             "tweet.fields": (
                 "attachments,author_id,conversation_id,created_at,entities,"
                 "in_reply_to_user_id,lang,note_tweet,referenced_tweets"
@@ -137,11 +153,13 @@ class XApiClient:
     def _page(
         payload: dict[str, Any],
         *,
-        item_kind: Literal["post", "folder"],
+        item_kind: Literal["post", "folder", "membership"],
     ) -> ApiPage:
         data = payload.get("data", [])
         includes = payload.get("includes", {})
         meta = payload.get("meta")
+        if meta is None and item_kind != "post" and isinstance(data, list):
+            meta = {"result_count": len(data)}
         result_count = meta.get("result_count") if isinstance(meta, dict) else None
         next_token = meta.get("next_token") if isinstance(meta, dict) else None
         if (
@@ -155,14 +173,35 @@ class XApiClient:
             or (next_token is not None and (not isinstance(next_token, str) or not next_token))
         ):
             raise IncompleteResponseError("X returned a malformed paginated response")
-        validator = XApiClient._valid_post if item_kind == "post" else XApiClient._valid_folder
-        if not all(validator(item) for item in data):
+        if item_kind == "post":
+            data = [XApiClient._canonical_post(item) for item in data]
+            includes = dict(includes)
+            linked = includes.pop("posts", None) or includes.get("tweets")
+            if linked:
+                includes["tweets"] = [XApiClient._canonical_post(item) for item in linked]
+        validators = {
+            "post": XApiClient._valid_post,
+            "folder": XApiClient._valid_folder,
+            "membership": XApiClient._valid_membership,
+        }
+        if not all(validators[item_kind](item) for item in data):
             raise IncompleteResponseError(f"X returned a malformed {item_kind} record")
         return ApiPage(
             data=data,
             includes=includes,
             next_token=next_token,
+            unavailable=len(payload.get("errors") or []),
         )
+
+    @staticmethod
+    def _canonical_post(item: object) -> Any:
+        if not isinstance(item, dict):
+            return item
+        return {POST_FIELD_ALIASES.get(key, key): value for key, value in item.items()}
+
+    @staticmethod
+    def _valid_membership(item: object) -> bool:
+        return isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].isdecimal()
 
     @staticmethod
     def _valid_post(item: object) -> bool:
@@ -267,9 +306,22 @@ class XApiClient:
                 payload: dict[str, Any] = response.json()
             except ValueError as error:
                 raise IncompleteResponseError("X returned non-JSON data") from error
-            if payload.get("errors"):
+            if payload.get("errors") and not self._only_unavailable_items(payload):
                 raise IncompleteResponseError(f"X returned partial errors: {payload['errors']}")
             return payload
+
+    @staticmethod
+    def _only_unavailable_items(payload: dict[str, Any]) -> bool:
+        errors = payload["errors"]
+        return (
+            "data" in payload
+            and isinstance(errors, list)
+            and all(
+                isinstance(error, dict)
+                and str(error.get("type", "")).endswith(UNAVAILABLE_PROBLEMS)
+                for error in errors
+            )
+        )
 
     def _backoff(self, attempt: int) -> float:
         return min(float(2**attempt), 30.0) + self._jitter()

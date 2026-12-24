@@ -15,6 +15,7 @@ class LargeSyntheticApi:
         *,
         pagination_token: str | None = None,
         rich: bool = False,
+        max_results: int = 90,
     ) -> ApiPage:
         page_index = int(pagination_token or "0")
         records = []

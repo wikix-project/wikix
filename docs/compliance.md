@@ -44,8 +44,10 @@ associated with bookmarked posts.
 
 ## Changes, deletions, and retained annotations
 
-Every sync enumerates the complete collection so local exports reflect additions, edits, and
-removals. Removed post bodies are deleted. When a removed note has a personal annotation, the
+Every sync applies additions and edits. X returns only a recent window of bookmarks, so Wikix keeps
+saved bookmarks that are missing from a scan. This means text can remain on your computer after a
+post is deleted on X or you remove the bookmark. Run `wikix sync --prune` to delete saved bookmarks
+that X did not return, and check X's current policy for when you must. When a pruned note has a personal annotation, the
 review file retains only the post ID, canonical source URL, removal timestamp, and user-authored
 annotation.
 

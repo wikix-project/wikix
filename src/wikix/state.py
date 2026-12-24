@@ -19,6 +19,7 @@ class CollectionState(BaseModel):
     last_sync: str | None = None
     last_profile: str | None = None
     record_count: int = 0
+    full_scan_count: int | None = None
     hashes: dict[str, str] = Field(default_factory=dict)
     record_hashes: dict[str, str] = Field(default_factory=dict)
     conflicts: list[StateConflict] = Field(default_factory=list)
@@ -28,7 +29,11 @@ class CollectionState(BaseModel):
 
 
 def load_state(paths: CollectionPaths) -> CollectionState:
-    return CollectionState.model_validate_json(paths.state.read_text(encoding="utf-8"))
+    raw = json.loads(paths.state.read_text(encoding="utf-8"))
+    if "full_scan_count" not in raw and raw.get("last_sync"):
+        # Before this field existed, every sync was a full scan of what it recorded.
+        raw["full_scan_count"] = raw.get("record_count", 0)
+    return CollectionState.model_validate(raw)
 
 
 def save_state(paths: CollectionPaths, state: CollectionState) -> None:
