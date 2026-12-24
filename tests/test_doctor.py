@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from wikix.auth import CredentialUnavailableError, OAuthTokens
+from wikix.auth import CredentialCorruptError, CredentialUnavailableError, OAuthTokens
 from wikix.cli import app
 from wikix.config import bind_account, collection_paths, init_collection, load_config
 from wikix.doctor import client_id_problem, diagnose
@@ -255,3 +255,15 @@ def test_setup_sends_agents_to_the_agent_guide(tmp_path: Path) -> None:
     assert result.exit_code == 1
     assert "wikix doctor --json" in result.output
     assert "AGENTS.md" in result.output
+
+
+def test_corrupt_saved_login_asks_for_a_new_login(tmp_path: Path) -> None:
+    class CorruptStore:
+        def load(self, collection_id: str) -> OAuthTokens | None:
+            raise CredentialCorruptError("stored X credentials are invalid")
+
+    report = diagnose(ready_collection(tmp_path), store=CorruptStore(), browser_available=True)
+
+    assert statuses(report)["credential_store"] == "pass"
+    assert statuses(report)["login"] == "todo"
+    assert report.next_step.endswith("auth login")

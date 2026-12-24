@@ -8,7 +8,12 @@ from typing import Literal, Protocol
 from pydantic import BaseModel, Field
 
 from wikix import __version__
-from wikix.auth import REQUIRED_SCOPES, CredentialUnavailableError, OAuthTokens
+from wikix.auth import (
+    REQUIRED_SCOPES,
+    CredentialCorruptError,
+    CredentialUnavailableError,
+    OAuthTokens,
+)
 from wikix.config import CollectionConfig, CollectionPaths, load_config
 from wikix.records import read_jsonl
 from wikix.state import load_state
@@ -121,7 +126,10 @@ def diagnose(
 
     tokens: OAuthTokens | None = None
     try:
-        tokens = store.load(config.collection_id if config else "wikix-doctor")
+        try:
+            tokens = store.load(config.collection_id if config else "wikix-doctor")
+        except CredentialCorruptError:
+            tokens = None  # Signing in again replaces the damaged login.
         report.checks.append(
             Check(
                 id="credential_store",

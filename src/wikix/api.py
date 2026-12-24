@@ -1,5 +1,6 @@
 """Official X API transport."""
 
+import math
 import random
 import time
 from collections.abc import Callable
@@ -16,6 +17,13 @@ POST_FIELD_ALIASES = {"note_post": "note_tweet", "referenced_posts": "referenced
 
 # Per-resource problems, such as a quoted post that was deleted or made private.
 UNAVAILABLE_PROBLEMS = ("/resource-not-found", "/not-authorized-for-resource")
+
+_MAX_RATE_LIMIT_RESPONSES = 3
+_MAX_CUMULATIVE_RATE_LIMIT_WAIT_SECONDS = 900.0
+_DEFAULT_RATE_LIMIT_WAIT_SECONDS = 60.0
+
+
+PageKind = Literal["post", "folder", "membership"]
 
 
 class XApiError(RuntimeError):
@@ -35,6 +43,153 @@ class ApiPage(BaseModel):
     includes: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
     next_token: str | None = None
     unavailable: int = 0
+
+
+def validate_normalized_page(
+    payload: object,
+    *,
+    item_kind: PageKind,
+) -> None:
+    """Validate fields retained in an ApiPage or staging file."""
+    if not isinstance(payload, dict):
+        raise IncompleteResponseError("X returned a malformed paginated response")
+    data = payload.get("data")
+    includes = payload.get("includes", {})
+    next_token = payload.get("next_token")
+    if (
+        not isinstance(data, list)
+        or not isinstance(includes, dict)
+        or ("next_token" in payload and (not isinstance(next_token, str) or not next_token))
+    ):
+        raise IncompleteResponseError("X returned a malformed paginated response")
+    validators = {
+        "post": _valid_post,
+        "folder": _valid_folder,
+        "membership": _valid_membership,
+    }
+    validator = validators[item_kind]
+    if not all(validator(item) for item in data):
+        raise IncompleteResponseError(f"X returned a malformed {item_kind} record")
+    if item_kind == "post" and not _valid_includes(includes):
+        raise IncompleteResponseError("X returned malformed post includes")
+
+
+def _valid_post(item: object) -> bool:
+    if not isinstance(item, dict):
+        return False
+    post_id = item.get("id")
+    text = item.get("text")
+    if not _is_ascii_decimal(post_id) or not isinstance(text, str):
+        return False
+    for field in ("created_at", "lang"):
+        if field in item and not isinstance(item[field], str):
+            return False
+    for field in (
+        "author_id",
+        "conversation_id",
+        "in_reply_to_user_id",
+    ):
+        if field in item and not _is_ascii_decimal(item[field]):
+            return False
+    if "entities" in item and not _valid_entities(item["entities"]):
+        return False
+    note_post = item.get("note_tweet")
+    if note_post is not None and (
+        not isinstance(note_post, dict)
+        or not isinstance(note_post.get("text"), str)
+        or ("entities" in note_post and not _valid_entities(note_post["entities"]))
+    ):
+        return False
+    attachments = item.get("attachments")
+    if attachments is not None and (
+        not isinstance(attachments, dict)
+        or not isinstance(attachments.get("media_keys", []), list)
+        or not all(isinstance(media_key, str) for media_key in attachments.get("media_keys", []))
+    ):
+        return False
+    references = item.get("referenced_tweets")
+    return references is None or (
+        isinstance(references, list)
+        and all(
+            isinstance(reference, dict)
+            and _is_ascii_decimal(reference.get("id"))
+            and isinstance(reference.get("type"), str)
+            for reference in references
+        )
+    )
+
+
+def _valid_folder(item: object) -> bool:
+    return (
+        isinstance(item, dict)
+        and _is_ascii_decimal(item.get("id"))
+        and isinstance(item.get("name"), str)
+    )
+
+
+def _valid_membership(item: object) -> bool:
+    return isinstance(item, dict) and _is_ascii_decimal(item.get("id"))
+
+
+def _valid_entities(value: object) -> bool:
+    if not isinstance(value, dict):
+        return False
+    urls = value.get("urls", [])
+    return isinstance(urls, list) and all(
+        isinstance(item, dict)
+        and all(
+            field not in item or isinstance(item[field], str)
+            for field in ("url", "expanded_url", "display_url")
+        )
+        for item in urls
+    )
+
+
+def _valid_includes(includes: dict[str, object]) -> bool:
+    if not all(
+        isinstance(key, str)
+        and isinstance(items, list)
+        and all(isinstance(item, dict) for item in items)
+        for key, items in includes.items()
+    ):
+        return False
+    users = includes.get("users", [])
+    media = includes.get("media", [])
+    tweets = includes.get("tweets", [])
+    return (
+        isinstance(users, list)
+        and all(_valid_user(item) for item in users)
+        and isinstance(media, list)
+        and all(_valid_media(item) for item in media)
+        and isinstance(tweets, list)
+        and all(_valid_post(item) for item in tweets)
+    )
+
+
+def _valid_user(item: object) -> bool:
+    return (
+        isinstance(item, dict)
+        and _is_ascii_decimal(item.get("id"))
+        and all(field not in item or isinstance(item[field], str) for field in ("name", "username"))
+    )
+
+
+def _valid_media(item: object) -> bool:
+    if (
+        not isinstance(item, dict)
+        or not isinstance(item.get("media_key"), str)
+        or not item["media_key"]
+    ):
+        return False
+    if not all(
+        field not in item or isinstance(item[field], str)
+        for field in ("type", "url", "preview_image_url", "alt_text")
+    ):
+        return False
+    return all(
+        field not in item or (isinstance(item[field], int) and not isinstance(item[field], bool))
+        for field in ("duration_ms", "height", "width")
+    )
 
 
 class XApiClient:
@@ -60,9 +215,11 @@ class XApiClient:
             access_token=access_token,
         )
         data = payload.get("data")
-        if not isinstance(data, dict) or "id" not in data:
-            raise IncompleteResponseError("authenticated user response did not include an id")
-        return str(data["id"])
+        account_id = data.get("id") if isinstance(data, dict) else None
+        if not _is_ascii_decimal(account_id):
+            raise IncompleteResponseError("authenticated user response did not include a valid id")
+        assert isinstance(account_id, str)
+        return account_id
 
     def fetch_bookmark_page(
         self,
@@ -153,13 +310,18 @@ class XApiClient:
     def _page(
         payload: dict[str, Any],
         *,
-        item_kind: Literal["post", "folder", "membership"],
+        item_kind: PageKind,
     ) -> ApiPage:
         data = payload.get("data", [])
         includes = payload.get("includes", {})
         meta = payload.get("meta")
-        if meta is None and item_kind != "post" and isinstance(data, list):
-            meta = {"result_count": len(data)}
+        if (
+            item_kind != "post"
+            and isinstance(data, list)
+            and (meta is None or isinstance(meta, dict))
+        ):
+            # X omits the count, or all metadata, from folder responses.
+            meta = {"result_count": len(data), **(meta or {})}
         result_count = meta.get("result_count") if isinstance(meta, dict) else None
         next_token = meta.get("next_token") if isinstance(meta, dict) else None
         if (
@@ -177,15 +339,12 @@ class XApiClient:
             data = [XApiClient._canonical_post(item) for item in data]
             includes = dict(includes)
             linked = includes.pop("posts", None) or includes.get("tweets")
-            if linked:
+            if isinstance(linked, list):
                 includes["tweets"] = [XApiClient._canonical_post(item) for item in linked]
-        validators = {
-            "post": XApiClient._valid_post,
-            "folder": XApiClient._valid_folder,
-            "membership": XApiClient._valid_membership,
-        }
-        if not all(validators[item_kind](item) for item in data):
-            raise IncompleteResponseError(f"X returned a malformed {item_kind} record")
+        page: dict[str, Any] = {"data": data, "includes": includes}
+        if next_token is not None:
+            page["next_token"] = next_token
+        validate_normalized_page(page, item_kind=item_kind)
         return ApiPage(
             data=data,
             includes=includes,
@@ -199,66 +358,6 @@ class XApiClient:
             return item
         return {POST_FIELD_ALIASES.get(key, key): value for key, value in item.items()}
 
-    @staticmethod
-    def _valid_membership(item: object) -> bool:
-        return isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].isdecimal()
-
-    @staticmethod
-    def _valid_post(item: object) -> bool:
-        if not isinstance(item, dict):
-            return False
-        post_id = item.get("id")
-        text = item.get("text")
-        if not isinstance(post_id, str) or not post_id.isdecimal() or not isinstance(text, str):
-            return False
-        for field in (
-            "author_id",
-            "conversation_id",
-            "created_at",
-            "in_reply_to_user_id",
-            "lang",
-        ):
-            if field in item and not isinstance(item[field], str):
-                return False
-        if "entities" in item and not isinstance(item["entities"], dict):
-            return False
-        note_post = item.get("note_tweet")
-        if note_post is not None and (
-            not isinstance(note_post, dict)
-            or not isinstance(note_post.get("text"), str)
-            or ("entities" in note_post and not isinstance(note_post["entities"], dict))
-        ):
-            return False
-        attachments = item.get("attachments")
-        if attachments is not None and (
-            not isinstance(attachments, dict)
-            or not isinstance(attachments.get("media_keys", []), list)
-            or not all(
-                isinstance(media_key, str) for media_key in attachments.get("media_keys", [])
-            )
-        ):
-            return False
-        references = item.get("referenced_tweets")
-        return references is None or (
-            isinstance(references, list)
-            and all(
-                isinstance(reference, dict)
-                and isinstance(reference.get("id"), str)
-                and str(reference["id"]).isdecimal()
-                and isinstance(reference.get("type"), str)
-                for reference in references
-            )
-        )
-
-    @staticmethod
-    def _valid_folder(item: object) -> bool:
-        return (
-            isinstance(item, dict)
-            and isinstance(item.get("id"), str)
-            and bool(item["id"])
-            and isinstance(item.get("name"), str)
-        )
-
     def _request_json(
         self,
         method: str,
@@ -268,6 +367,8 @@ class XApiClient:
         params: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         failure_attempt = 0
+        rate_limit_responses = 0
+        rate_limit_waited = 0.0
         while True:
             try:
                 response = self._client.request(
@@ -284,12 +385,33 @@ class XApiClient:
                 continue
 
             if response.status_code == 429:
+                if (
+                    rate_limit_responses >= _MAX_RATE_LIMIT_RESPONSES
+                    or rate_limit_waited >= _MAX_CUMULATIVE_RATE_LIMIT_WAIT_SECONDS
+                ):
+                    raise XApiError(
+                        "X API rate-limit wait budget exhausted",
+                        status_code=429,
+                    )
+
                 current_time = self._now()
+                reset_header = response.headers.get("x-rate-limit-reset")
                 try:
-                    reset = float(response.headers.get("x-rate-limit-reset", current_time + 60))
+                    reset = float(reset_header) if reset_header is not None else math.nan
                 except ValueError:
-                    reset = current_time + 60
-                self._sleep(max(reset - current_time, 1.0))
+                    reset = math.nan
+
+                if not math.isfinite(current_time) or not math.isfinite(reset):
+                    requested_wait = _DEFAULT_RATE_LIMIT_WAIT_SECONDS
+                else:
+                    requested_wait = max(reset - current_time, 1.0)
+                wait = min(
+                    requested_wait,
+                    _MAX_CUMULATIVE_RATE_LIMIT_WAIT_SECONDS - rate_limit_waited,
+                )
+                self._sleep(wait)
+                rate_limit_responses += 1
+                rate_limit_waited += wait
                 continue
             if response.status_code >= 500 and failure_attempt + 1 < self._max_attempts:
                 self._sleep(self._backoff(failure_attempt))
@@ -303,9 +425,11 @@ class XApiClient:
                 )
 
             try:
-                payload: dict[str, Any] = response.json()
+                payload: Any = response.json()
             except ValueError as error:
                 raise IncompleteResponseError("X returned non-JSON data") from error
+            if not isinstance(payload, dict):
+                raise IncompleteResponseError("X returned JSON data that was not a JSON object")
             if payload.get("errors") and not self._only_unavailable_items(payload):
                 raise IncompleteResponseError(f"X returned partial errors: {payload['errors']}")
             return payload
@@ -330,3 +454,7 @@ class XApiClient:
 def default_api_client(client: httpx.Client) -> XApiClient:
     """Build the production transport with real time and sleep functions."""
     return XApiClient(client, sleep=time.sleep, now=time.time, jitter=random.random)
+
+
+def _is_ascii_decimal(value: object) -> bool:
+    return isinstance(value, str) and value.isascii() and value.isdecimal()

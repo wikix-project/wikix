@@ -2,19 +2,25 @@
 
 import json
 import os
+from datetime import date
+from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from wikix.config import CollectionPaths
 
 
 class StateConflict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     post_id: str
     reason: str
 
 
 class CollectionState(BaseModel):
-    schema_version: int = 1
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal[1] = 1
     account_id: str | None = None
     last_sync: str | None = None
     last_profile: str | None = None
@@ -27,10 +33,19 @@ class CollectionState(BaseModel):
     pricing_reviewed_at: str = "2026-07-28"
     policy_reviewed_at: str = "2026-07-28"
 
+    @field_validator("pricing_reviewed_at", "policy_reviewed_at")
+    @classmethod
+    def validate_review_date(cls, value: str) -> str:
+        try:
+            date.fromisoformat(value)
+        except ValueError as error:
+            raise ValueError("review date must be a valid ISO date") from error
+        return value
+
 
 def load_state(paths: CollectionPaths) -> CollectionState:
     raw = json.loads(paths.state.read_text(encoding="utf-8"))
-    if "full_scan_count" not in raw and raw.get("last_sync"):
+    if isinstance(raw, dict) and "full_scan_count" not in raw and raw.get("last_sync"):
         # Before this field existed, every sync was a full scan of what it recorded.
         raw["full_scan_count"] = raw.get("record_count", 0)
     return CollectionState.model_validate(raw)

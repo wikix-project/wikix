@@ -148,28 +148,29 @@ def test_fetch_folders_and_folder_page() -> None:
             return httpx.Response(
                 200,
                 json={
-                    "data": [{"id": "f1", "name": "Research"}],
-                    "meta": {"result_count": 1},
+                    "data": [{"id": "10", "name": "Research"}],
+                    "meta": {},
                 },
             )
         return httpx.Response(
             200,
             json={
-                "data": [{"id": "1", "text": "saved"}],
-                "meta": {"result_count": 1},
+                "data": [{"id": "1"}],
+                "meta": {"next_token": "next"},
             },
         )
 
     http, api = client_with(handler)
     with http:
         folders = api.fetch_folder_page("42", "access")
-        posts = api.fetch_folder_bookmark_page("42", "f1", "access")
+        posts = api.fetch_folder_bookmark_page("42", "10", "access")
 
-    assert folders.data == [{"id": "f1", "name": "Research"}]
-    assert posts.data[0]["id"] == "1"
+    assert folders.data == [{"id": "10", "name": "Research"}]
+    assert posts.data == [{"id": "1"}]
+    assert posts.next_token == "next"
     assert paths == [
         "/2/users/42/bookmarks/folders",
-        "/2/users/42/bookmarks/folders/f1",
+        "/2/users/42/bookmarks/folders/10",
     ]
 
 
@@ -184,7 +185,7 @@ def test_api_rejects_missing_account_id_and_malformed_pages() -> None:
 
     http, api = client_with(handler)
     with http:
-        with pytest.raises(IncompleteResponseError, match="include an id"):
+        with pytest.raises(IncompleteResponseError, match="valid id"):
             api.get_me("access")
         with pytest.raises(IncompleteResponseError, match="malformed paginated"):
             api.fetch_bookmark_page("42", "access")
@@ -208,6 +209,7 @@ def test_api_rejects_empty_object_instead_of_treating_it_as_an_empty_snapshot() 
         {"id": "1", "text": "post", "note_tweet": {"text": 42}},
         {"id": "1", "text": "post", "attachments": {"media_keys": [42]}},
         {"id": "1", "text": "post", "referenced_tweets": [{"id": "bad", "type": "quoted"}]},
+        {"id": "1", "text": "post", "referenced_tweets": [{"id": "2", "type": 42}]},
     ],
 )
 def test_api_rejects_malformed_fields_in_individual_posts(bad_post: object) -> None:
@@ -229,6 +231,80 @@ def test_api_rejects_non_json_success_response() -> None:
     http, api = client_with(handler)
     with http, pytest.raises(IncompleteResponseError, match="non-JSON"):
         api.get_me("access")
+
+
+@pytest.mark.parametrize("payload", [[], "invalid", 1])
+def test_api_rejects_non_object_json(payload: object) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    http, api = client_with(handler)
+    with http, pytest.raises(IncompleteResponseError, match="JSON object"):
+        api.get_me("access")
+
+
+@pytest.mark.parametrize("account_id", [None, "", "abc", "１２３"])
+def test_get_me_rejects_non_ascii_decimal_account_ids(account_id: object) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"data": {"id": account_id}})
+
+    http, api = client_with(handler)
+    with http, pytest.raises(IncompleteResponseError, match="valid id"):
+        api.get_me("access")
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {
+            "data": [
+                {
+                    "id": "1",
+                    "text": "post",
+                    "entities": {"urls": ["not-an-object"]},
+                }
+            ],
+        },
+        {
+            "data": [{"id": "1", "text": "post"}],
+            "includes": {"users": [{}]},
+        },
+        {
+            "data": [{"id": "1", "text": "post"}],
+            "includes": {"media": [{}]},
+        },
+        {
+            "data": [{"id": "1", "text": "post"}],
+            "includes": {"tweets": [{"id": "2"}]},
+        },
+    ],
+)
+def test_api_rejects_nested_data_normalization_cannot_consume(
+    payload: dict[str, object],
+) -> None:
+    payload["meta"] = {"result_count": 1}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    http, api = client_with(handler)
+    with http, pytest.raises(IncompleteResponseError, match="malformed"):
+        api.fetch_bookmark_page("42", "access", rich=True)
+
+
+def test_folder_page_rejects_a_supplied_mismatched_result_count() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "data": [{"id": "10", "name": "Research"}],
+                "meta": {"result_count": 2},
+            },
+        )
+
+    http, api = client_with(handler)
+    with http, pytest.raises(IncompleteResponseError, match="malformed paginated"):
+        api.fetch_folder_page("42", "access")
 
 
 def test_api_retries_network_errors_then_fails_actionably() -> None:
@@ -265,6 +341,104 @@ def test_rate_limits_do_not_consume_transient_failure_retry_budget() -> None:
         assert api.get_me("access") == "42"
 
     assert sleeps == [1.0, 1.0, 1.0]
+
+
+def test_persistent_rate_limit_stops_after_dedicated_budget() -> None:
+    calls = 0
+    sleeps: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls > 4:
+            raise AssertionError("rate-limit loop exceeded its budget")
+        return httpx.Response(429, headers={"x-rate-limit-reset": "101"})
+
+    http, api = client_with(handler, sleeps=sleeps, now=100.0)
+    with http, pytest.raises(XApiError) as captured:
+        api.get_me("access")
+
+    assert captured.value.status_code == 429
+    assert calls == 4
+    assert sleeps == [1.0, 1.0, 1.0]
+
+
+def test_rate_limit_waits_do_not_exceed_cumulative_budget() -> None:
+    calls = 0
+    sleeps: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls > 3:
+            raise AssertionError("rate-limit wait exceeded its cumulative budget")
+        return httpx.Response(429, headers={"x-rate-limit-reset": "700"})
+
+    http, api = client_with(handler, sleeps=sleeps, now=100.0)
+    with http, pytest.raises(XApiError) as captured:
+        api.get_me("access")
+
+    assert captured.value.status_code == 429
+    assert calls == 3
+    assert sleeps == [600.0, 300.0]
+
+
+@pytest.mark.parametrize("reset_header", [None, "not-a-number", "nan", "inf", "-inf"])
+def test_invalid_rate_limit_reset_values_use_safe_default_wait(
+    reset_header: str | None,
+) -> None:
+    headers = {} if reset_header is None else {"x-rate-limit-reset": reset_header}
+    responses = [
+        httpx.Response(429, headers=headers),
+        httpx.Response(200, json={"data": {"id": "42"}}),
+    ]
+    sleeps: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return responses.pop(0)
+
+    http, api = client_with(handler, sleeps=sleeps, now=100.0)
+    with http:
+        assert api.get_me("access") == "42"
+
+    assert sleeps == [60.0]
+
+
+@pytest.mark.parametrize("reset_header", ["99", "100", "100.5"])
+def test_finite_rate_limit_reset_waits_at_least_one_second(reset_header: str) -> None:
+    responses = [
+        httpx.Response(429, headers={"x-rate-limit-reset": reset_header}),
+        httpx.Response(200, json={"data": {"id": "42"}}),
+    ]
+    sleeps: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return responses.pop(0)
+
+    http, api = client_with(handler, sleeps=sleeps, now=100.0)
+    with http:
+        assert api.get_me("access") == "42"
+
+    assert sleeps == [1.0]
+
+
+def test_rate_limit_and_transient_failures_use_independent_budgets() -> None:
+    responses = [
+        httpx.Response(429, headers={"x-rate-limit-reset": "101"}),
+        httpx.Response(503),
+        httpx.Response(503),
+        httpx.Response(200, json={"data": {"id": "42"}}),
+    ]
+    sleeps: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return responses.pop(0)
+
+    http, api = client_with(handler, sleeps=sleeps, now=100.0)
+    with http:
+        assert api.get_me("access") == "42"
+
+    assert sleeps == [1.0, 1.0, 2.0]
 
 
 def test_transient_backoff_includes_injected_jitter() -> None:
@@ -306,7 +480,7 @@ def test_folder_pagination_token_is_forwarded() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         captured.append(request)
-        return httpx.Response(200, json={"data": [], "meta": {"result_count": 0}})
+        return httpx.Response(200, json={"data": [], "meta": {}})
 
     http, api = client_with(handler)
     with http:
