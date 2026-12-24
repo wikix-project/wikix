@@ -43,8 +43,8 @@ X's public pricing documentation says there is no subscription or minimum ongoin
 smallest top-up shown to you is **$5**, that amount covers up to 5,000 lean owned bookmark reads at
 the currently documented price of **$0.001 per returned bookmark**.
 
-The bookmark API can return up to 100 bookmarks in one request, but X still bills each returned
-bookmark resource. For example, 100 returned bookmarks cost about $0.10, not $0.001.
+Wikix asks for up to 90 bookmarks in one request, but X still bills each returned
+bookmark resource. For example, 90 returned bookmarks cost about $0.09, not $0.001.
 
 These estimates were checked on July 29, 2026 and are not a price guarantee. Taxes, changed X
 prices, optional rich data, bookmark folders, and later complete scans can add cost. Each Wikix
@@ -157,7 +157,7 @@ wikix --version
 Success is:
 
 ```text
-Wikix 0.1.0
+Wikix 0.2.0
 ```
 
 ## 10. Create your bookmark collection
