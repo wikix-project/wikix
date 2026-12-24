@@ -186,7 +186,12 @@ class SnapshotStager:
             isinstance(folder, dict)
             and isinstance(folder.get("id"), str)
             and isinstance(folder.get("name"), str)
-            and self._valid_post_page(nested)
+            and all(
+                isinstance(item, dict)
+                and isinstance(item.get("id"), str)
+                and item["id"].isdecimal()
+                for item in data
+            )
         )
 
     @staticmethod

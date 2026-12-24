@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -223,7 +224,7 @@ def test_sync_can_be_cancelled_before_credentials_or_api_calls(tmp_path: Path) -
     )
 
     assert result.exit_code == 0
-    assert "Continue with a complete X API scan?" in result.output
+    assert "Continue with this X API scan?" in result.output
 
 
 def test_sync_reports_secure_credential_backend_failure(tmp_path: Path, monkeypatch) -> None:
@@ -694,3 +695,99 @@ def test_auth_login_does_not_bind_collection_when_secure_token_save_fails(
     assert result.exit_code == 1
     assert "secure storage failed" in result.output
     assert load_config(collection).account_id is None
+
+
+def sync_with(
+    tmp_path: Path, monkeypatch, outcome: SyncResult | Exception, *options: str, input: str = ""
+):
+    collection = tmp_path / "Wikix"
+    runner.invoke(app, ["init", str(collection), "--client-id", "client-1"])
+    bind_account(collection, "42")
+    patch_sync_dependencies(monkeypatch, MemoryStore(OAuthTokens(access_token="a")), outcome)
+    return runner.invoke(app, ["--collection", str(collection), "sync", *options], input=input)
+
+
+def test_sync_reports_what_x_did_not_return(tmp_path: Path, monkeypatch) -> None:
+    outcome = SyncResult(
+        record_count=900,
+        scanned_count=790,
+        profile="rich",
+        folders=True,
+        unavailable_count=3,
+        unscanned_folder_posts=4,
+        reconcile=ReconcileResult(retained=110),
+    )
+
+    result = sync_with(tmp_path, monkeypatch, outcome, "--yes")
+
+    assert result.exit_code == 0
+    assert "X returned 790 bookmarks" in result.output
+    assert "Kept 110 saved bookmarks that X did not return" in result.output
+    assert "3 linked items are unavailable" in result.output
+    assert "4 bookmarks in your X folders were not returned" in result.output
+
+
+def test_sync_omits_notes_that_do_not_apply(tmp_path: Path, monkeypatch) -> None:
+    outcome = SyncResult(
+        record_count=2, scanned_count=2, profile="lean", folders=False, reconcile=ReconcileResult()
+    )
+
+    result = sync_with(tmp_path, monkeypatch, outcome, "--yes")
+
+    assert not any(word in result.output for word in ("Kept", "unavailable", "not returned"))
+
+
+def test_sync_rejects_limit_with_prune_before_loading_credentials(
+    tmp_path: Path, monkeypatch
+) -> None:
+    result = sync_with(tmp_path, monkeypatch, XApiError("unused"), "--limit", "5", "--prune")
+
+    assert result.exit_code == 1
+    assert "--limit cannot be combined with --prune" in result.output
+
+
+def test_prune_confirmation_is_required_even_with_yes(tmp_path: Path, monkeypatch) -> None:
+    answers: list[bool] = []
+
+    class PruningEngine:
+        def __init__(self, api: object, *, now) -> None:
+            pass
+
+        def run(self, *args: object, confirm_prune, **kwargs: object) -> SyncResult:
+            answers.append(confirm_prune(7))
+            return SyncResult(
+                record_count=1, profile="lean", folders=False, reconcile=ReconcileResult()
+            )
+
+    collection = tmp_path / "Wikix"
+    runner.invoke(app, ["init", str(collection), "--client-id", "client-1"])
+    store = MemoryStore(OAuthTokens(access_token="a"))
+    patch_sync_dependencies(monkeypatch, store, XApiError("unused"))
+    monkeypatch.setattr("wikix.cli.SyncEngine", PruningEngine)
+
+    result = runner.invoke(
+        app, ["--collection", str(collection), "sync", "--yes", "--prune"], input="n\n"
+    )
+
+    assert answers == [False]
+    assert "Delete 7 saved bookmarks" in result.output
+
+
+def test_cost_summary_bounds_limited_and_first_syncs() -> None:
+    limited = cost_summary(0, has_previous_sync=False, rich=False, folders=False, limit=20)
+    first = cost_summary(0, has_previous_sync=False, rich=False, folders=False)
+
+    assert "at most 20 × $0.001 = $0.02" in limited
+    assert "$0.80" in first
+
+
+def test_state_from_older_version_keeps_its_cost_estimate(tmp_path: Path) -> None:
+    paths = collection_paths(tmp_path / "Wikix")
+    runner.invoke(app, ["init", str(paths.root), "--client-id", "client-1"])
+    raw = json.loads(paths.state.read_text(encoding="utf-8"))
+    raw.update(last_sync="2026-08-01T00:00:00Z", record_count=250)
+    paths.state.write_text(json.dumps(raw), encoding="utf-8")
+
+    result = runner.invoke(app, ["--collection", str(paths.root), "sync"], input="n\n")
+
+    assert "250 × $0.001 = $0.25" in result.output

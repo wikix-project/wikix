@@ -1,15 +1,23 @@
 # Wikix
 
-Wikix is an Apache-2.0, local-first Python CLI that exports one X account's complete bookmark
-collection to Obsidian-ready Markdown and versioned JSONL.
+Wikix is an Apache-2.0, local-first Python CLI that exports one X account's bookmarks to
+Obsidian-ready Markdown and versioned JSONL, and keeps them as new ones arrive.
 
 Wikix reads bookmarks only through the official X API. Each user supplies an approved developer app
 and API credits. Manual imports, X account-archive imports, browser scraping, hosted credentials,
 telemetry, and plaintext token storage are unsupported.
 
+## What X lets Wikix read
+
+- X's API returns only about your 800 most recent bookmarks, and sometimes fewer. Wikix cannot
+  export older ones. Bookmarks it has already saved are kept after they leave that window, so your
+  local collection can grow past 800.
+- X lists at most 20 folders and 20 bookmarks per folder. `--folders` labels what X lists and keeps
+  the folder labels it saved earlier. It cannot label everything in a larger folder.
+
 ## Cost and API boundaries
 
-The lean complete-scan estimate is `bookmark count × $0.001`. These examples are non-binding:
+The lean full-scan estimate is `bookmark count × $0.001`. These examples are non-binding:
 verify current pricing in the X Developer Console before relying on them. Pricing was reviewed on
 July 29, 2026; policy guidance was reviewed on July 28, 2026. X pricing may change, and the
 Developer Console is authoritative. The first sync cannot estimate a count; later estimates use the
@@ -18,12 +26,10 @@ previous successful collection count.
 | Current bookmarks | Estimated owned-read cost |
 | ---: | ---: |
 | 100 | $0.10 |
-| 1,000 | $1.00 |
-| 5,000 | $5.00 |
-| 10,000 | $10.00 |
-| 25,000 | $25.00 |
+| 800 | $0.80 |
 
-Each sync scans the full collection. Rich and folder modes may incur additional, unpredictable
+Each sync scans everything X will return. Use `wikix sync --limit 20` to scan only your 20 newest
+bookmarks. X charges the owned-read price only when your account owns the developer app. Rich and folder modes may incur additional, unpredictable
 resource charges. X's same-day deduplication is not a guaranteed discount.
 
 ## Get started
@@ -61,24 +67,26 @@ Only text between those markers is user-owned. Unchanged notes are not rewritten
 files untouched when markers are malformed or managed content was edited; it exits nonzero and
 reports the conflict.
 
-`bookmarks.jsonl` is the machine-readable current collection. It preserves exact post text, is
-sorted by post creation time and ID, and contains no removed post bodies. See the
+`bookmarks.jsonl` is the machine-readable saved collection. It preserves exact post text, is
+sorted by post creation time and ID, and contains no pruned post bodies. See the
 [schema contract](docs/schema.md).
 
-When a remote bookmark disappears, Wikix deletes an unannotated note. For an annotated note, it
-moves only the post ID, source URL, removal time, and personal annotation to `_review/`. If the
+When X does not return a saved bookmark, Wikix keeps it, because X does not say whether you removed
+the bookmark or it only became too old to list. To delete those bookmarks, run `wikix sync --prune`.
+It shows how many would be deleted and asks first. Pruning deletes an unannotated note. For an
+annotated note, it moves only the post ID, source URL, removal time, and personal annotation to `_review/`. If the
 bookmark returns, the annotation is restored.
 
 ## Operational behavior
 
-- Every sync is a complete remote scan; "incremental" applies only to local file writes.
+- Every sync without `--limit` scans everything X returns; "incremental" applies only to local file writes.
 - Successful API pages are checkpointed so an interrupted scan can resume from compatible staging.
 - Incomplete API snapshots never replace an existing export; output changes are committed only after
   the complete remote snapshot succeeds.
 - A collection lock prevents concurrent syncs.
 - HTTP 429 responses wait for the server reset; transient network and 5xx failures retry.
-- Authentication, credit, malformed-response, and unresolved partial-error failures do not alter
-  existing exports.
+- Authentication, credit, malformed-response, and unrecognized partial-error failures do not alter
+  existing exports. Deleted or private linked posts are counted and skipped.
 - Access and refresh tokens use the operating system credential store. `wikix auth logout` removes
   them.
 - `wikix status` reports the account, counts, profile, recovery/conflict state, and metadata

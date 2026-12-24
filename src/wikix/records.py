@@ -284,6 +284,20 @@ def write_jsonl(
         os.replace(temporary, path)
 
 
+def read_jsonl(path: Path) -> Iterator[BookmarkRecordV1]:
+    if not path.exists():
+        return
+    with path.open(encoding="utf-8") as handle:
+        for number, line in enumerate(handle, start=1):
+            try:
+                yield BookmarkRecordV1.model_validate_json(line)
+            except ValueError as error:
+                raise ValueError(
+                    f"{path.name} line {number} is damaged; restore the file from a backup or "
+                    "move it aside before syncing"
+                ) from error
+
+
 def _optional_string(value: Any) -> str | None:
     return str(value) if value is not None else None
 

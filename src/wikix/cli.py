@@ -44,6 +44,7 @@ app.add_typer(auth_app, name="auth")
 
 PRICING_REVIEWED_AT = "2026-07-29"
 POLICY_REVIEWED_AT = "2026-07-28"
+X_BOOKMARK_WINDOW = 800
 
 
 @dataclass
@@ -86,14 +87,21 @@ def cost_summary(
     has_previous_sync: bool,
     rich: bool,
     folders: bool,
+    limit: int | None = None,
 ) -> str:
-    if has_previous_sync:
+    if limit is not None:
+        base = f"Estimated bookmark reads: at most {limit:,} × $0.001 = ${limit * 0.001:,.2f}."
+    elif has_previous_sync:
         base = (
             f"Estimated bookmark reads from the previous count: "
             f"{record_count:,} × $0.001 = ${record_count * 0.001:,.2f}."
         )
     else:
-        base = "First-sync bookmark read cost is unknown because no prior record count exists."
+        base = (
+            "First-sync bookmark read cost is unknown because no prior record count exists; X "
+            f"returns about {X_BOOKMARK_WINDOW} bookmarks at most, or "
+            f"${X_BOOKMARK_WINDOW * 0.001:.2f}."
+        )
     additions = []
     if rich:
         additions.append("rich expansion costs are additional and not predictable")
@@ -191,21 +199,43 @@ def sync(
     ctx: typer.Context,
     rich: bool = typer.Option(False, "--rich"),
     folders: bool = typer.Option(False, "--folders"),
-    yes: bool = typer.Option(False, "--yes"),
+    limit: Annotated[
+        int | None,
+        typer.Option("--limit", min=1, help="Scan only this many of your newest bookmarks."),
+    ] = None,
+    prune: bool = typer.Option(
+        False,
+        "--prune",
+        help="Offer to delete saved bookmarks that X did not return.",
+    ),
+    yes: bool = typer.Option(
+        False, "--yes", help="Skip the cost confirmation. Pruning still asks."
+    ),
 ) -> None:
+    if limit is not None and prune:
+        _fail("--limit cannot be combined with --prune")
     paths = _resolve_paths(ctx)
     config = load_config(paths.root)
     state = load_state(paths)
     typer.echo(
         cost_summary(
-            state.record_count,
-            has_previous_sync=state.last_sync is not None,
+            state.full_scan_count or 0,
+            has_previous_sync=state.full_scan_count is not None,
             rich=rich,
             folders=folders,
+            limit=limit,
         )
     )
-    if not yes and not typer.confirm("Continue with a complete X API scan?"):
+    if not yes and not typer.confirm("Continue with this X API scan?"):
         raise typer.Exit(0)
+
+    def confirm_prune(count: int) -> bool:
+        typer.echo(
+            f"X did not return {count} of your saved bookmarks. X returns only about "
+            f"{X_BOOKMARK_WINDOW} recent bookmarks, so older ones can be missing even though "
+            "they are still bookmarked."
+        )
+        return typer.confirm(f"Delete {count} saved bookmarks?", default=False)
 
     try:
         store = default_credential_store()
@@ -225,6 +255,9 @@ def sync(
                     access_token=access_token,
                     rich=rich,
                     folders=folders,
+                    limit=limit,
+                    prune=prune,
+                    confirm_prune=confirm_prune,
                 ),
                 tokens,
                 oauth=oauth,
@@ -239,6 +272,19 @@ def sync(
         f"({result.reconcile.added} added, {result.reconcile.updated} updated, "
         f"{result.reconcile.removed} removed, {result.reconcile.unchanged} unchanged)."
     )
+    typer.echo(f"X returned {result.scanned_count} bookmarks in this scan.")
+    if limit is None and result.reconcile.retained:
+        typer.echo(f"Kept {result.reconcile.retained} saved bookmarks that X did not return.")
+    if result.unavailable_count:
+        typer.echo(
+            f"{result.unavailable_count} linked items are unavailable, such as deleted or "
+            "private posts."
+        )
+    if result.unscanned_folder_posts:
+        typer.echo(
+            f"{result.unscanned_folder_posts} bookmarks in your X folders were not returned by "
+            "the main scan, so this export is missing older bookmarks."
+        )
     if result.reconcile.conflicts:
         for conflict in result.reconcile.conflicts:
             typer.echo(f"Conflict {conflict.post_id}: {conflict.reason}", err=True)

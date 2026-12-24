@@ -4,7 +4,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -13,7 +13,7 @@ import yaml
 from pydantic import BaseModel, Field
 
 from wikix.config import CollectionPaths
-from wikix.records import BookmarkRecordV1, render_markdown, write_jsonl
+from wikix.records import BookmarkRecordV1, read_jsonl, render_markdown, write_jsonl
 from wikix.state import CollectionState, StateConflict, load_state, save_state
 
 NOTES_START = "<!-- wikix:notes:start -->"
@@ -35,6 +35,7 @@ class ReconcileResult(BaseModel):
     updated: int = 0
     unchanged: int = 0
     removed: int = 0
+    retained: int = 0
     conflicts: list[ReconcileConflict] = Field(default_factory=list)
 
 
@@ -43,7 +44,14 @@ def reconcile_collection(
     records: Iterable[BookmarkRecordV1],
     *,
     synced_at: datetime,
+    prune: bool = False,
+    full_scan_count: int | None = None,
 ) -> ReconcileResult:
+    """Apply a scan to the collection.
+
+    X returns only a recent window of bookmarks, so a saved bookmark that is missing from the scan
+    is kept unless ``prune`` is set.
+    """
     state = load_state(paths)
     result = ReconcileResult()
     journal = paths.metadata / "reconcile-journal.json"
@@ -136,8 +144,13 @@ def reconcile_collection(
         new_hashes[post_id] = rendered_managed_hash
         new_record_hashes[post_id] = record_hash
 
-    removed_ids = sorted(set(state.hashes) - current_ids)
-    for post_id in removed_ids:
+    missing_ids = sorted(set(state.hashes) - current_ids)
+    if not prune:
+        for post_id in missing_ids:
+            new_hashes[post_id] = state.hashes[post_id]
+            if post_id in state.record_hashes:
+                new_record_hashes[post_id] = state.record_hashes[post_id]
+    for post_id in missing_ids if prune else []:
         note_path = paths.bookmarks / f"{post_id}.md"
         if not note_path.exists():
             continue
@@ -169,13 +182,23 @@ def reconcile_collection(
         note_path.unlink()
         result.removed += 1
 
-    write_jsonl(paths.jsonl, _iter_spool(spool))
+    def exported() -> Iterator[BookmarkRecordV1]:
+        yield from _iter_spool(spool)
+        if prune:
+            return
+        for record in read_jsonl(paths.jsonl):
+            if record.post_id not in current_ids:
+                result.retained += 1
+                yield record
+
+    write_jsonl(paths.jsonl, exported())
     completed_at = synced_at.astimezone(UTC).isoformat().replace("+00:00", "Z")
     next_state = CollectionState(
         account_id=account_id or state.account_id,
         last_sync=completed_at,
         last_profile=profile or state.last_profile,
-        record_count=len(current_ids),
+        record_count=len(current_ids) + result.retained,
+        full_scan_count=(full_scan_count if full_scan_count is not None else state.full_scan_count),
         hashes=new_hashes,
         record_hashes=new_record_hashes,
         conflicts=[

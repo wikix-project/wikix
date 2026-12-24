@@ -48,7 +48,7 @@ bookmark resource. For example, 100 returned bookmarks cost about $0.10, not $0.
 
 These estimates were checked on July 29, 2026 and are not a price guarantee. Taxes, changed X
 prices, optional rich data, bookmark folders, and later complete scans can add cost. Each Wikix
-sync scans the complete bookmark collection. Check the current price shown in the Console.
+sync scans everything X returns, which is about your 800 newest bookmarks. Check the current price shown in the Console.
 
 ## 4. Configure OAuth for Wikix
 
@@ -202,7 +202,7 @@ wikix sync
 The first sync says its bookmark-count estimate is unknown because no earlier export exists. Review
 the cost message and type `y` only if you want to continue. Success begins with `Synced`.
 
-Every later sync scans the complete collection again and can incur another charge. `--rich` and
+Every later sync scans up to about 800 bookmarks again and can incur another charge. `--rich` and
 `--folders` are optional modes with additional, unpredictable resource costs; leave them off for
 the lowest-cost export.
 
@@ -229,7 +229,7 @@ Set-Location "$HOME\Documents\X-Bookmarks"
 wikix status
 ```
 
-Then run another complete scan when you are ready to pay for it:
+Then run another scan when you are ready to pay for it:
 
 ```powershell
 wikix sync

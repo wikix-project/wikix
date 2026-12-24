@@ -42,8 +42,9 @@ markers or locally edited generated content.
 
 ## JSONL
 
-`bookmarks.jsonl` contains one UTF-8 JSON object per line. It represents only the current remote
-collection and is atomically replaced after a complete successful scan. Records are sorted by post
+`bookmarks.jsonl` contains one UTF-8 JSON object per line. It holds every saved bookmark, including
+ones X no longer returns, and is atomically replaced after a successful scan. A record whose
+`synced_at` is older than the newest records was not returned by the latest scan. Records are sorted by post
 creation time and then post ID, newest first.
 
 `BookmarkRecordV1` has these stable top-level keys:
@@ -69,7 +70,7 @@ creation time and then post ID, newest first.
 | `folders` | array | Optional X folder ID/name entries |
 
 Every schema-v1 key is present, with JSON `null` for unavailable nullable values. Object keys are
-serialized deterministically. Removed posts and their bodies are absent.
+serialized deterministically. Pruned posts and their bodies are absent.
 
 ## Internal files
 
