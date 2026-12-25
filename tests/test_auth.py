@@ -282,6 +282,18 @@ def test_oauth_client_rejects_invalid_token_fields(payload: object) -> None:
         OAuthClient(client).exchange_code(config(), code="code", code_verifier="verifier")
 
 
+def test_callback_server_starts_without_looking_up_its_own_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def no_lookup(name: str = "") -> str:
+        raise AssertionError(f"looked up the name of {name}")
+
+    monkeypatch.setattr("socket.getfqdn", no_lookup)
+
+    with OAuthCallbackServer(0, expected_state="expected", timeout=2) as server:
+        assert server.port > 0
+
+
 def test_callback_server_returns_code_and_rejects_wrong_state() -> None:
     with (
         OAuthCallbackServer(0, expected_state="expected", timeout=2) as server,

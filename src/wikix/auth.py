@@ -8,6 +8,7 @@ import time
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from socketserver import TCPServer
 from typing import Any, Protocol
 from urllib.parse import parse_qs, urlencode, urlparse
 
@@ -233,6 +234,13 @@ class _CallbackHttpServer(HTTPServer):
     expected_state: str
     authorization_code: str | None
     callback_error: str | None
+
+    def server_bind(self) -> None:
+        # HTTPServer also looks up this address's host name, which takes about 5s on some Macs.
+        # Nothing here uses the name.
+        TCPServer.server_bind(self)
+        self.server_name = "127.0.0.1"
+        self.server_port = self.socket.getsockname()[1]
 
 
 class _CallbackHandler(BaseHTTPRequestHandler):
