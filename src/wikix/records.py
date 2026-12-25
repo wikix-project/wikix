@@ -56,7 +56,7 @@ class BookmarkRecordV1(BaseModel):
     schema_version: Literal[1] = 1
     profile: Literal["lean", "rich"]
     account_id: str
-    post_id: str = Field(pattern=r"^\d+$")
+    post_id: str = Field(pattern=r"^[0-9]+$")
     source_url: str
     text: str
     created_at: str | None = None

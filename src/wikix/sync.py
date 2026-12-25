@@ -105,7 +105,8 @@ class SyncEngine:
             timeout=0,
             flags=portalocker.LOCK_EX | portalocker.LOCK_NB,
         ):
-            # Read the export first so a damaged file stops the sync before any paid request.
+            # Read local files first so a damaged one stops the sync before any paid request.
+            known_ids = set(load_state(paths).hashes)
             saved_ids: set[str] = set()
             saved_folders: FolderMemberships = {}
             for record in read_jsonl(paths.jsonl):
@@ -129,10 +130,11 @@ class SyncEngine:
                 scanned_ids.update(str(item["id"]) for item in page.get("data", []))
                 unavailable += int(page.get("unavailable", 0))
             missing_count = len(saved_ids - scanned_ids)
-            if prune and missing_count:
+            prune_count = len((saved_ids | known_ids) - scanned_ids)
+            if prune and prune_count:
                 if not scanned_ids:
                     raise ValueError("X returned no bookmarks, so nothing was pruned")
-                prune = confirm_prune(missing_count)
+                prune = confirm_prune(prune_count)
             folder_stager: SnapshotStager | None = None
             memberships = saved_folders
             unscanned_folder_posts = 0

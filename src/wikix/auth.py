@@ -178,6 +178,17 @@ class OAuthClient:
             data=form,
             headers={"Content-Type": "application/x-www-form-urlencoded"},
         )
+        if response.status_code in {400, 401}:
+            if form["grant_type"] == "refresh_token":
+                raise OAuthTokenError(
+                    "X no longer accepts this collection's saved login. It may have expired, "
+                    "or a newer login with the same X app may have replaced it. Run "
+                    "`wikix auth login` for this collection, then try again."
+                )
+            raise OAuthTokenError(
+                "X rejected the login. Check that the Client ID and callback URL match your X app, "
+                "and that its type is Native App."
+            )
         response.raise_for_status()
         try:
             payload: Any = response.json()

@@ -3,17 +3,20 @@
 import json
 import os
 from datetime import date
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from wikix.config import CollectionPaths
+
+# Post IDs become file names, so saved state may only contain digits.
+PostId = Annotated[str, StringConstraints(pattern=r"^[0-9]+$")]
 
 
 class StateConflict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    post_id: str
+    post_id: PostId
     reason: str
 
 
@@ -26,8 +29,8 @@ class CollectionState(BaseModel):
     last_profile: str | None = None
     record_count: int = 0
     full_scan_count: int | None = None
-    hashes: dict[str, str] = Field(default_factory=dict)
-    record_hashes: dict[str, str] = Field(default_factory=dict)
+    hashes: dict[PostId, str] = Field(default_factory=dict)
+    record_hashes: dict[PostId, str] = Field(default_factory=dict)
     conflicts: list[StateConflict] = Field(default_factory=list)
     pending: dict[str, object] | None = None
     pricing_reviewed_at: str = "2026-07-28"

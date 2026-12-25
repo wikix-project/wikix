@@ -106,7 +106,7 @@ wikix --collection "FOLDER" sync --yes
 | --- | --- |
 | Exit code 1 | The command failed and existing exports are unchanged. Run `wikix doctor --json`. |
 | Exit code 2 | The sync finished, but notes listed as conflicts were edited and were left alone. |
-| HTTP 401 | The login expired. Run `wikix auth login` again. |
+| Saved login refused, or HTTP 401 | The login expired or a newer login with the same X app replaced it. Run `wikix auth login` for that collection. |
 | HTTP 402 | The user's X account is out of credits. Stop and tell them. |
 | HTTP 403 | Recheck `environment`, `app_type`, and `permissions` with the user. |
 
