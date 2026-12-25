@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same pull request replaces the run in progress. Runs on main always finish.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   quality:
     name: Quality
@@ -25,7 +30,8 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy src
-      - run: uv run pytest --cov=wikix --cov-report=term-missing
+      - run: uv run pytest -m "not scale" --cov=wikix --cov-report=term-missing
+      - run: uv run pytest -m scale
 
   tests:
     name: Python ${{ matrix.python }} / ${{ matrix.os }}
@@ -44,7 +50,7 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --extra dev --frozen
-      - run: uv run pytest
+      - run: uv run pytest -m "not scale"
 
   onboarding-smoke:
     name: Onboarding smoke / ${{ matrix.os }}

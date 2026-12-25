@@ -119,7 +119,8 @@ uv sync --extra dev
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy src
-uv run pytest --cov=wikix
+uv run pytest -m "not scale" --cov=wikix
+uv run pytest -m scale
 ```
 
 The test suite uses synthetic X responses only. See [CONTRIBUTING.md](CONTRIBUTING.md), the

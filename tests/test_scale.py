@@ -2,6 +2,8 @@ import tracemalloc
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
+
 from wikix.api import ApiPage
 from wikix.config import bind_account, init_collection
 from wikix.sync import SyncEngine
@@ -34,6 +36,7 @@ class LargeSyntheticApi:
         return ApiPage(data=records, next_token=next_token)
 
 
+@pytest.mark.scale
 def test_25000_record_sync_pipeline_uses_bounded_memory(tmp_path: Path) -> None:
     paths = init_collection(tmp_path / "collection", client_id="client")
     bind_account(paths.root, "42")

@@ -47,14 +47,15 @@ EXPECTED_CI_STEP_INTERFACES = {
         ("run", "uv run ruff check ."),
         ("run", "uv run ruff format --check ."),
         ("run", "uv run mypy src"),
-        ("run", "uv run pytest --cov=wikix --cov-report=term-missing"),
+        ("run", 'uv run pytest -m "not scale" --cov=wikix --cov-report=term-missing'),
+        ("run", "uv run pytest -m scale"),
     ],
     "tests": [
         ("uses", CHECKOUT),
         ("uses", SETUP_PYTHON),
         ("uses", SETUP_UV),
         ("run", "uv sync --extra dev --frozen"),
-        ("run", "uv run pytest"),
+        ("run", 'uv run pytest -m "not scale"'),
     ],
     "onboarding-smoke": [
         ("uses", CHECKOUT),

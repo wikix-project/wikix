@@ -56,6 +56,7 @@ packages = ["src/wikix"]
 addopts = "-ra"
 pythonpath = ["src"]
 testpaths = ["tests"]
+markers = ["scale: 25,000-bookmark memory test. Slow, and far slower under coverage, so CI runs it once"]
 
 [tool.coverage.run]
 branch = true

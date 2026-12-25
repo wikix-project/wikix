@@ -121,7 +121,8 @@ uv sync --extra dev
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy src
-uv run pytest --cov=wikix
+uv run pytest -m "not scale" --cov=wikix
+uv run pytest -m scale
 ```
 
 - Write a failing test before changing behavior. Tests must not contact X.
