@@ -62,6 +62,21 @@ EXPECTED_CI_STEP_INTERFACES = {
         ("run", "uv tool install --python 3.12 ."),
         ("run", "uv tool run --from . --python 3.12 wikix --version"),
     ],
+    "macos": [
+        ("uses", CHECKOUT),
+        ("uses", SETUP_UV),
+        ("run", "uv tool install --python 3.12 ."),
+        ("run", "uv tool run --from . --python 3.12 wikix --version"),
+        ("uses", SETUP_PYTHON),
+        *(
+            (
+                "run",
+                f"uv run --isolated --python {version} --extra dev --frozen "
+                "pytest --ignore=tests/test_scale.py",
+            )
+            for version in ("3.12", "3.13", "3.14")
+        ),
+    ],
     "package-smoke": [
         ("uses", CHECKOUT),
         ("uses", SETUP_UV),
