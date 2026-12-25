@@ -96,15 +96,14 @@ def reconcile_collection(
                     new_hashes[post_id] = prior_hash
                 continue
             current_managed_hash = _managed_hash(existing)
-            record_hash = _record_hash(record)
-            rendered = render_markdown(record, personal_notes=notes)
-            target_managed_hash = _managed_hash(rendered)
             if prior_hash is None or current_managed_hash != prior_hash:
-                if recovering and current_managed_hash == target_managed_hash:
+                if recovering and current_managed_hash == _managed_hash(
+                    render_markdown(record, personal_notes=notes)
+                ):
                     result.unchanged += 1
                     review_path.unlink(missing_ok=True)
                     new_hashes[post_id] = current_managed_hash
-                    new_record_hashes[post_id] = record_hash
+                    new_record_hashes[post_id] = _record_hash(record)
                     continue
                 _add_conflict(result, post_id, "Wikix-managed content was edited")
                 if prior_hash:

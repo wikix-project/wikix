@@ -55,6 +55,21 @@ def test_reconcile_writes_snapshot_and_does_not_rewrite_unchanged_note(tmp_path:
     assert state.conflicts == []
 
 
+def test_unchanged_notes_are_not_rendered_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = init_collection(tmp_path / "collection", client_id="client")
+    reconcile_collection(paths, [record()], synced_at=SYNCED)
+
+    def fail(*args: object, **kwargs: object) -> str:
+        raise AssertionError("rendered an unchanged note")
+
+    monkeypatch.setattr("wikix.reconcile.render_markdown", fail)
+    result = reconcile_collection(paths, [record()], synced_at=SYNCED)
+
+    assert result.unchanged == 1
+
+
 def test_reconcile_preserves_personal_notes_when_post_changes(tmp_path: Path) -> None:
     paths = init_collection(tmp_path / "collection", client_id="client")
     reconcile_collection(paths, [record()], synced_at=SYNCED)
