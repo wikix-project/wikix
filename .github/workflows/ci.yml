@@ -44,7 +44,8 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --extra dev --frozen
-      - run: uv run pytest
+      # Quality runs the scale test. It took most of the time in each of these nine jobs.
+      - run: uv run pytest --ignore=tests/test_scale.py
 
   onboarding-smoke:
     name: Onboarding smoke / ${{ matrix.os }}

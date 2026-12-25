@@ -54,7 +54,7 @@ EXPECTED_CI_STEP_INTERFACES = {
         ("uses", SETUP_PYTHON),
         ("uses", SETUP_UV),
         ("run", "uv sync --extra dev --frozen"),
-        ("run", "uv run pytest"),
+        ("run", "uv run pytest --ignore=tests/test_scale.py"),
     ],
     "onboarding-smoke": [
         ("uses", CHECKOUT),
